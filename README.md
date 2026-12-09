@@ -1,6 +1,6 @@
-# MultiJavaForgeGradle-1.7.10
+# MultiJavaForgeGradle
 
-Gradle плагин для сборки Forge 1.7.10 модов от LuxinfineTeam с поддержкой нескольких версий Java (Java 8 и Java 25) и автоматическим распилом на клиент/сервер через JarSplitter.
+Gradle-плагин для сборки модов Forge 1.7.10 и 1.12.2 от LuxinfineTeam с поддержкой нескольких версий Java (Java 8 и Java 25) и автоматическим распилом на клиент/сервер через JarSplitter.
 
 ## Возможности
 
@@ -59,7 +59,38 @@ build/libs/
 └── YourMod-1.0-j8-dev.jar      # Dev build (deobf)
 ```
 
+## Подключение ForgeGradle
+
+Общий ForgeGradle подключается транзитивно. Проекты 1.7.10, где в classpath
+только MultiJavaForgeGradle, продолжают работать без изменений: MultiJava
+сам применит `forge`.
+
+Для 1.12.2 явно выберите движок до MultiJava:
+
+```groovy
+apply plugin: 'net.minecraftforge.gradle.forge'
+apply plugin: 'team.luxinfine.gradle.MultiJavaForgePlugin'
+
+minecraft {
+    version = '1.12.2-14.23.5.2847'
+    mappings = 'stable_39'
+    runDir = 'run'
+}
+```
+
+Не добавляйте отдельный `ForgeGradle-2_3` рядом с общим артефактом.
+`forgeVersion` не требуется при прямом выборе плагина.
+
+С ForgeGradle 1.2 оба JAR обрабатывает общий `reobf`. С ForgeGradle 2.3
+`useSplitterJ8` запускает `reobfJar`, а `useSplitterJ25` запускает
+`reobfJarJava25`. Приватный JarSplitter для 1.12.2 получает MCP → SRG из
+`genSrgs`; чтобы указать другой файл, задайте свойство
+`multiJavaForgeMappings` (абсолютный путь или путь от корня проекта).
+
 ## Пример использования
+
+На новом проекте сначала отдельно выполните `./gradlew setupDecompWorkspace`,
+особенно с ForgeGradle 2.3: компиляция мода использует подготовленный workspace.
 
 ```bash
 # Полная сборка
@@ -75,10 +106,14 @@ build/libs/
 ## Конфигурация Java
 
 Плагин автоматически настраивает:
-- **Java 8**: `options.release = 8`, `encoding = 'UTF-8'`
+- **Java 8**: `--release 8` на новых JDK или `source/target = 8` с javac 8, `encoding = 'UTF-8'`
 - **Java 25**: `options.release = 25`, `encoding = 'UTF-8'`, через Java Toolchain
 
 Убедитесь, что у вас установлена JDK 25 для сборки Java 25 версии.
+Обе сборки используют обработанные ForgeGradle Java-исходники и ресурсы из
+`processResources`. При использовании совместимого MixinGradle один refmap
+исходников `main` попадает в обе сборки; `useSplitterJ25` сам запускает javac
+с Mixin annotation processor, если refmap ещё не готов.
 
 ## Подстановка шаблонов (Replace)
 
@@ -116,6 +151,6 @@ public class YourMod {
 
 ## Зависимости
 
-- [ForgeGradle 1.2](https://github.com/LuxinfineTeam/ForgeGradle-1_2) - Сборка Forge модов c доработками от LuxinfineTeam
+- ForgeGradle, подключаемый самим проектом: гибридный или отдельно [1.2](https://github.com/LuxinfineTeam/ForgeGradle-1_2) / [2.3](https://github.com/LuxinfineTeam/ForgeGradle-2_3)
 - [JarSplitterGradle](https://github.com/LuxinfineTeam/JarSplitterGradle) - Распил на клиент/сервер
 - Приватный JarSplitter - Расширенная версия с поддержкой Java 25 (платный) (опционально)

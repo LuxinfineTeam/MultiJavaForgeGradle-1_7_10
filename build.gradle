@@ -22,7 +22,9 @@ repositories {
 }
 
 dependencies {
-    implementation('com.github.LuxinfineTeam.ForgeGradle-1_2:ForgeGradle:main-SNAPSHOT') {
+    // Preserve the original wrapper-only buildscript for Forge 1.7.10.
+    // The shared artifact also provides the 1.12.2 plugin; do not bundle a second ForgeGradle.
+    runtimeOnly('com.github.LuxinfineTeam.ForgeGradle-1_2:ForgeGradle:main-SNAPSHOT') {
         changing = true
     }
     implementation('com.github.LuxinfineTeam:JarSplitterGradle:plugin-SNAPSHOT') {
@@ -54,7 +56,7 @@ publishing {
 
             pom {
                 name.set("MultiJavaFG")
-                description.set("Gradle plugin for multi build forge 1.7.10 mods for java8 and java25")
+                description.set("Gradle plugin for multi build Forge 1.7.10 and 1.12.2 mods for java8 and java25")
 
                 developers {
                     developer {

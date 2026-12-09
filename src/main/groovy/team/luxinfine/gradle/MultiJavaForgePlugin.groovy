@@ -4,11 +4,15 @@ package team.luxinfine.gradle
 import java.nio.file.Files
 import java.nio.file.Paths
 import java.nio.file.StandardCopyOption
+import java.util.regex.Matcher
 import java.util.regex.Pattern
 import java.util.stream.Collectors
 
+import org.gradle.api.GradleException
+import org.gradle.api.NamedDomainObjectContainer
 import org.gradle.api.Plugin
 import org.gradle.api.Project
+import org.gradle.api.plugins.UnknownPluginException
 import org.gradle.api.tasks.JavaExec
 import org.gradle.api.tasks.compile.JavaCompile
 import org.gradle.api.tasks.bundling.Jar
@@ -18,15 +22,20 @@ class MultiJavaForgePlugin implements Plugin<Project> {
 
     @Override
     void apply(Project project) {
-        project.pluginManager.apply('forge')
+        applyForgeBackend(project)
+        def reobfContainer = project.extensions.findByName('reobf')
+        boolean singleReobf = reobfContainer instanceof NamedDomainObjectContainer
 
         def useLocalSplitter = checkLocalSplitter(project)
 
         configureJava(project)
         configureJars(project, useLocalSplitter)
+        def reobfTasks = singleReobf
+            ? configureSingleReobf(project, reobfContainer, useLocalSplitter)
+            : [j8: project.tasks.named('reobf'), j25: project.tasks.named('reobf')]
 
         if (useLocalSplitter) {
-            configureSplitter(project)
+            configureSplitter(project, singleReobf)
         } else {
             configurePublicSplitterPlugin(project)
         }
@@ -35,17 +44,62 @@ class MultiJavaForgePlugin implements Plugin<Project> {
             configureManifest(project, useLocalSplitter)
             configureExcludes(project, useLocalSplitter)
             configureReplacements(project, useLocalSplitter)
-            configureReobf(project, useLocalSplitter)
+            if (!singleReobf) {
+                configureLegacyReobf(project, useLocalSplitter)
+            }
             if (useLocalSplitter) {
-                configureSplitterTasks(project)
+                configureSplitterTasks(project, reobfTasks)
                 configureProfileTasks(project)
                 configureMultiBuild(project, true)
             } else {
                 hidePublicPluginTasks(project)
-                configurePublicSplitterTasks(project)
+                configurePublicSplitterTasks(project, reobfTasks.j8)
                 configureMultiBuild(project, false)
             }
         }
+    }
+
+    private static void applyForgeBackend(Project project) {
+        if (project.extensions.findByName('minecraft') != null
+                && (project.tasks.findByName('reobf') != null || project.extensions.findByName('reobf') != null)) {
+            return
+        }
+
+        // Prefer the hybrid selector on the buildscript classpath, but allow direct
+        // standalone FG1 and FG2 projects to keep their existing Forge plugin IDs.
+        def pluginIds = ['forge', 'net.minecraftforge.gradle.forge']
+        if (project.providers.gradleProperty('forgeVersion').isPresent()) {
+            pluginIds.add(0, 'team.luxinfine.forge')
+        }
+        for (String id : pluginIds) {
+            try {
+                project.pluginManager.apply(id)
+                return
+            } catch (UnknownPluginException ignored) {
+                // A backend artifact is provided by the consuming build, not this wrapper.
+            }
+        }
+        throw new GradleException('Apply ForgeGradle before MultiJavaForgePlugin, or add ForgeGradle to '
+            + 'buildscript.dependencies. For the hybrid plugin use team.luxinfine.forge and set forgeVersion.')
+    }
+
+    private static Map configureSingleReobf(Project project, NamedDomainObjectContainer container, boolean includeJava25) {
+        // FG2's factory registers afterEvaluate callbacks per jar; register this
+        // extra entry here, not from our own afterEvaluate action.
+        def variants = [j8: project.tasks.named('reobfJar')]
+        if (includeJava25) {
+            def java25 = container.maybeCreate('jarJava25')
+            java25.setClasspath(project.sourceSets.main.compileClasspath)
+            variants.j25 = project.tasks.named('reobfJarJava25')
+        }
+
+        // FG2 remaps in-place, and local JarSplitter can remove the input.
+        // Never feed an already remapped JAR back into a fresh reobf invocation.
+        project.tasks.named('jar', Jar) { outputs.upToDateWhen { false } }
+        if (includeJava25) {
+            project.tasks.named('jarJava25', Jar) { outputs.upToDateWhen { false } }
+        }
+        variants
     }
 
     private static void configureJava(Project project) {
@@ -53,7 +107,13 @@ class MultiJavaForgePlugin implements Plugin<Project> {
             options.encoding = 'UTF-8'
         }
         project.tasks.named('compileJava', JavaCompile) {
-            options.release = 8
+            sourceCompatibility = '8'
+            targetCompatibility = '8'
+            // Gradle itself runs on a recent JDK, but legacy projects can still
+            // select javac 8 for this task, which does not support --release.
+            options.release.set(javaCompiler.map { compiler ->
+                compiler.metadata.languageVersion.asInt() >= 9 ? 8 : null
+            })
         }
     }
 
@@ -63,8 +123,10 @@ class MultiJavaForgePlugin implements Plugin<Project> {
         }
 
         if (createJava25) {
+            def sourceMain = project.tasks.named('sourceMainJava')
             project.tasks.register('compileJava25', JavaCompile) {
-                source = project.sourceSets.main.java
+                dependsOn sourceMain
+                source = sourceMain.map { it.outputs.files }
                 classpath = project.files {
                     project.sourceSets.main.compileClasspath
                 }
@@ -81,7 +143,7 @@ class MultiJavaForgePlugin implements Plugin<Project> {
                 dependsOn 'compileJava25'
 
                 from(project.layout.buildDirectory.dir('classes/java25/main'))
-                from(project.sourceSets.main.resources)
+                from(project.tasks.named('processResources'))
 
                 archiveClassifier = 'j25'
             }
@@ -210,12 +272,16 @@ class MultiJavaForgePlugin implements Plugin<Project> {
         def tempSourceDir8 = project.layout.buildDirectory.dir('sources/java8').get().asFile
         def tempSourceDir25 = includeJava25 ? project.layout.buildDirectory.dir('sources/java25').get().asFile : null
 
-        // Apply replacements to Java 8 sources before compilation
+        // Both ForgeGradle lines already stage sources and apply minecraft.replace.
+        // Apply these additional substitutions to that output, not the raw sources.
+        def sourceMain = project.tasks.named('sourceMainJava')
         def compileJava8 = project.tasks.named('compileJava', JavaCompile)
         compileJava8.configure {
+            inputs.property('multiJavaForgeReplacements', resolvedReplacements)
+            inputs.property('multiJavaForgeReplaceIn', includes)
             doFirst {
                 // Copy and process sources to temp directory
-                copyAndProcessSources(project, project.sourceSets.main.java.srcDirs, tempSourceDir8, resolvedReplacements, includes, 'Java 8')
+                copyAndProcessSources(project, sourceMain.get().outputs.files.files, tempSourceDir8, resolvedReplacements, includes, 'Java 8')
                 // Update source to use processed sources
                 source = project.fileTree(tempSourceDir8)
             }
@@ -225,9 +291,11 @@ class MultiJavaForgePlugin implements Plugin<Project> {
         if (includeJava25) {
             def compileJava25 = project.tasks.named('compileJava25', JavaCompile)
             compileJava25.configure {
+                inputs.property('multiJavaForgeReplacements', resolvedReplacements)
+                inputs.property('multiJavaForgeReplaceIn', includes)
                 doFirst {
                     // Copy and process sources to temp directory
-                    copyAndProcessSources(project, project.sourceSets.main.java.srcDirs, tempSourceDir25, resolvedReplacements, includes, 'Java 25')
+                    copyAndProcessSources(project, sourceMain.get().outputs.files.files, tempSourceDir25, resolvedReplacements, includes, 'Java 25')
                     // Update source to use processed sources
                     source = project.fileTree(tempSourceDir25)
                 }
@@ -274,7 +342,7 @@ class MultiJavaForgePlugin implements Plugin<Project> {
 
                         // Apply all replacements
                         replacements.each { pattern, replacement ->
-                            content = content.replaceAll(pattern, replacement)
+                            content = content.replaceAll(pattern, Matcher.quoteReplacement(replacement))
                         }
 
                         // Write processed content
@@ -322,10 +390,10 @@ class MultiJavaForgePlugin implements Plugin<Project> {
         }
     }
 
-    private static void configureSplitter(Project project) {
+    private static void configureSplitter(Project project, boolean singleReobf) {
         def splitterRepo = Paths.get(System.getProperty('user.home'), 'IDEA Projects', 'JarSplitter').toAbsolutePath()
         def splitterJar = splitterRepo.resolve('Main/JarSplitter-3.0.jar')
-        def mappingsFile = splitterRepo.resolve('mcp2srg.srg')
+        def legacyMappingsFile = splitterRepo.resolve('mcp2srg.srg')
 
         project.configurations {
             jarSplitterDependencies {
@@ -338,9 +406,10 @@ class MultiJavaForgePlugin implements Plugin<Project> {
 
         project.ext.multiJavaForgeCreateSplitterTask = {
             String taskName,
-            def jarTask ->
+            def jarTask,
+            def reobfTask ->
                 project.tasks.register(taskName, JavaExec) {
-                    dependsOn 'reobf'
+                    dependsOn reobfTask
                     group = 'build'
                     classpath = project.files(splitterJar)
 
@@ -350,7 +419,15 @@ class MultiJavaForgePlugin implements Plugin<Project> {
                         def depends = new HashSet<String>()
 
                         try {
-                            project.configurations.jarSplitterDependencies.resolve().each {depends.add(it.toString())}
+                            project.configurations.jarSplitterDependencies.resolve().each { depends.add(it.toString()) }
+                            if (singleReobf) {
+                                // FG2 separates the game/library dependencies from implementation.
+                                project.sourceSets.main.compileClasspath.files.each { depends.add(it.toString()) }
+                                def clientDeps = project.configurations.findByName('forgeGradleMcDepsClient')
+                                if (clientDeps?.canBeResolved) {
+                                    clientDeps.files.each { depends.add(it.toString()) }
+                                }
+                            }
                         } catch (Throwable t) {
                             t.printStackTrace()
                         }
@@ -358,7 +435,10 @@ class MultiJavaForgePlugin implements Plugin<Project> {
                         def propertiesList = new ArrayList<String>()
                         def properties = new Properties()
 
-                        project.file('gradle.properties').withInputStream {properties.load(it)}
+                        def propertiesFile = project.file('gradle.properties')
+                        if (propertiesFile.isFile()) {
+                            propertiesFile.withInputStream { properties.load(it) }
+                        }
                         properties.propertyNames().each { propertiesList.add(it.toString() + '=' + properties.getProperty(it.toString())) }
 
                         // Добавляем профиль если он установлен
@@ -369,6 +449,10 @@ class MultiJavaForgePlugin implements Plugin<Project> {
                         propertiesList.add('BuildPath=' + builtJar.absolutePath)
                         propertiesList.add('SourcesDir=' + project.sourceSets.main.java.srcDirs[0])
                         propertiesList.add('DependenciesPaths=' + depends.stream().filter {it.toString().endsWith('.jar')}.collect(Collectors.joining(';')))
+                        def mappingsOverride = project.findProperty('multiJavaForgeMappings')
+                        def mappingsFile = mappingsOverride != null
+                            ? project.file(mappingsOverride)
+                            : (singleReobf ? project.tasks.getByName('genSrgs').mcpToSrg : legacyMappingsFile)
                         propertiesList.add('MCMappingsPath=' + mappingsFile)
 
                         Files.write(depsFile, propertiesList)
@@ -387,7 +471,7 @@ class MultiJavaForgePlugin implements Plugin<Project> {
         }
     }
 
-    private static void configureReobf(Project project, boolean includeJava25) {
+    private static void configureLegacyReobf(Project project, boolean includeJava25) {
         def reobfTask = project.tasks.getByName('reobf')
 
         project.logger.lifecycle('=== Adding jars to reobf ===')
@@ -429,7 +513,7 @@ class MultiJavaForgePlugin implements Plugin<Project> {
         project.logger.lifecycle('Public JarSplitter plugin tasks hidden (only j8 build supported without local splitter)')
     }
 
-    private static void configurePublicSplitterTasks(Project project) {
+    private static void configurePublicSplitterTasks(Project project, reobfTask) {
         def java8Jar = project.tasks.getByName('jar')
 
         // Only create task for Java 8 - public plugin doesn't support multiple jars
@@ -437,7 +521,7 @@ class MultiJavaForgePlugin implements Plugin<Project> {
             group = 'build'
             description = 'Runs public JarSplitter plugin buildAll for Java 8 jar'
 
-            dependsOn project.tasks.named('reobf')
+            dependsOn reobfTask
 
             doFirst {
                 project.logger.lifecycle('')
@@ -452,6 +536,9 @@ class MultiJavaForgePlugin implements Plugin<Project> {
         try {
             def buildAllTask = project.tasks.named('buildAll')
             useSplitterJ8.configure { dependsOn buildAllTask }
+            ['buildAll', 'buildClient', 'buildServer', 'buildDev'].each { taskName ->
+                project.tasks.findByName(taskName)?.mustRunAfter(reobfTask)
+            }
             project.logger.lifecycle('JarSplitter buildAll task configured for Java 8')
         } catch (Exception e) {
             project.logger.warn("buildAll task not found: ${e.message}")
@@ -460,17 +547,11 @@ class MultiJavaForgePlugin implements Plugin<Project> {
         project.logger.lifecycle('NOTE: Java 25 build requires local JarSplitter')
     }
 
-    private static void configureSplitterTasks(Project project) {
+    private static void configureSplitterTasks(Project project, Map reobfTasks) {
         def java8Jar = project.tasks.getByName('jar')
         def java25Jar = project.tasks.getByName('jarJava25')
-        def useSplitterJ8 = project.ext.multiJavaForgeCreateSplitterTask('useSplitterJ8', java8Jar)
-        def useSplitterJ25 = project.ext.multiJavaForgeCreateSplitterTask('useSplitterJ25', java25Jar)
-        useSplitterJ8.configure {
-            dependsOn project.tasks.named('reobf')
-        }
-        useSplitterJ25.configure {
-            dependsOn project.tasks.named('reobf')
-        }
+        project.ext.multiJavaForgeCreateSplitterTask('useSplitterJ8', java8Jar, reobfTasks.j8)
+        project.ext.multiJavaForgeCreateSplitterTask('useSplitterJ25', java25Jar, reobfTasks.j25)
     }
 
     private static void configureProfileTasks(Project project) {
