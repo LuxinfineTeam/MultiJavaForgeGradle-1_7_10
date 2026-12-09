@@ -61,15 +61,12 @@ build/libs/
 
 ## Подключение ForgeGradle
 
-Общий ForgeGradle подключается транзитивно. Проекты 1.7.10, где в classpath
-только MultiJavaForgeGradle, продолжают работать без изменений: MultiJava
-сам применит `forge`.
-
-Для 1.12.2 явно выберите движок до MultiJava:
+Общий ForgeGradle подключается транзитивно. Достаточно применить
+MultiJavaForgeGradle: движок выбирается по полной версии в `minecraft.version`.
 
 ```groovy
-apply plugin: 'net.minecraftforge.gradle.forge'
 apply plugin: 'team.luxinfine.gradle.MultiJavaForgePlugin'
+// apply plugin: 'org.spongepowered.mixin' // если проект использует Mixin
 
 minecraft {
     version = '1.12.2-14.23.5.2847'
@@ -79,7 +76,6 @@ minecraft {
 ```
 
 Не добавляйте отдельный `ForgeGradle-2_3` рядом с общим артефактом.
-`forgeVersion` не требуется при прямом выборе плагина.
 
 С ForgeGradle 1.2 оба JAR обрабатывает общий `reobf`. С ForgeGradle 2.3
 `useSplitterJ8` запускает `reobfJar`, а `useSplitterJ25` запускает

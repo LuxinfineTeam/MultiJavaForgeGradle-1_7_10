@@ -23,7 +23,28 @@ import java.util.concurrent.Callable;
 public final class MultiJavaForgePlugin implements Plugin<Project> {
     @Override
     public void apply(Project project) {
-        applyForgeBackend(project);
+        if (hasForgeBackend(project)) {
+            configureForge(project);
+            return;
+        }
+        // Older standalone ForgeGradle artifacts do not have the version-selecting DSL.
+        if (getClass().getClassLoader().getResource("team/luxinfine/forge/MinecraftDsl.class") != null) {
+            project.getPluginManager().withPlugin("forge", ignored -> configureForge(project));
+            project.getPluginManager().withPlugin("net.minecraftforge.gradle.forge", ignored -> configureForge(project));
+            project.getPluginManager().apply("team.luxinfine.forge");
+        } else {
+            applyForgeBackend(project);
+            configureForge(project);
+        }
+    }
+
+    private static boolean hasForgeBackend(Project project) {
+        return project.getExtensions().findByName("minecraft") != null
+                && (project.getTasks().findByName("reobf") != null
+                || project.getExtensions().findByName("reobf") instanceof NamedDomainObjectContainer<?>);
+    }
+
+    private static void configureForge(Project project) {
         var reobf = project.getExtensions().findByName("reobf");
         var java = project.getExtensions().getByType(JavaPluginExtension.class);
         var main = java.getSourceSets().getByName("main");
@@ -45,11 +66,6 @@ public final class MultiJavaForgePlugin implements Plugin<Project> {
     }
 
     private static void applyForgeBackend(Project project) {
-        if (project.getExtensions().findByName("minecraft") != null
-                && (project.getTasks().findByName("reobf") != null
-                || project.getExtensions().findByName("reobf") instanceof NamedDomainObjectContainer<?>)) {
-            return;
-        }
         var pluginIds = new ArrayList<>(List.of("forge", "net.minecraftforge.gradle.forge"));
         if (project.getProviders().gradleProperty("forgeVersion").isPresent()) {
             pluginIds.addFirst("team.luxinfine.forge");
