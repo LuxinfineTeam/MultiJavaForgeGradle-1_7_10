@@ -7,13 +7,17 @@ buildscript {
 }
 
 plugins {
-    id 'groovy'
     id 'java-gradle-plugin'
     id 'maven-publish'
 }
 
 group = 'team.luxinfine.gradle'
 version = '1.0'
+
+// JitPack builds the plugin on Java 21; keep local builds binary-compatible.
+tasks.withType(JavaCompile).configureEach {
+    options.release = 21
+}
 
 repositories {
     mavenCentral()
