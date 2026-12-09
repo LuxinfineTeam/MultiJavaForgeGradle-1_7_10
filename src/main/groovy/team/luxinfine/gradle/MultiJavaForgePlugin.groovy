@@ -393,7 +393,8 @@ class MultiJavaForgePlugin implements Plugin<Project> {
     private static void configureSplitter(Project project, boolean singleReobf) {
         def splitterRepo = Paths.get(System.getProperty('user.home'), 'IDEA Projects', 'JarSplitter').toAbsolutePath()
         def splitterJar = splitterRepo.resolve('Main/JarSplitter-3.0.jar')
-        def legacyMappingsFile = splitterRepo.resolve('mcp2srg.srg')
+        def mappingsOverride = project.providers.gradleProperty('multiJavaForgeMappings')
+        def genSrgs = mappingsOverride.isPresent() ? null : project.tasks.named('genSrgs')
 
         project.configurations {
             jarSplitterDependencies {
@@ -410,10 +411,22 @@ class MultiJavaForgePlugin implements Plugin<Project> {
             def reobfTask ->
                 project.tasks.register(taskName, JavaExec) {
                     dependsOn reobfTask
+                    if (genSrgs != null) {
+                        dependsOn genSrgs
+                    }
                     group = 'build'
                     classpath = project.files(splitterJar)
 
                     doFirst {
+                        File mappingsFile = genSrgs != null
+                            ? genSrgs.get().mcpToSrg
+                            : project.file(mappingsOverride.get())
+                        def mappingsPath = mappingsFile.toPath().toAbsolutePath().normalize()
+                        if (!Files.isRegularFile(mappingsPath) || !Files.isReadable(mappingsPath)) {
+                            def source = genSrgs != null ? genSrgs.get().path : '-PmultiJavaForgeMappings'
+                            throw new GradleException("JarSplitter MCP -> SRG mappings from ${source} are missing or unreadable: ${mappingsPath}")
+                        }
+
                         def builtJar = jarTask.archiveFile.get().asFile
                         def depsFile = Files.createTempFile('JarSplitter', '.tmp')
                         def depends = new HashSet<String>()
@@ -449,11 +462,8 @@ class MultiJavaForgePlugin implements Plugin<Project> {
                         propertiesList.add('BuildPath=' + builtJar.absolutePath)
                         propertiesList.add('SourcesDir=' + project.sourceSets.main.java.srcDirs[0])
                         propertiesList.add('DependenciesPaths=' + depends.stream().filter {it.toString().endsWith('.jar')}.collect(Collectors.joining(';')))
-                        def mappingsOverride = project.findProperty('multiJavaForgeMappings')
-                        def mappingsFile = mappingsOverride != null
-                            ? project.file(mappingsOverride)
-                            : (singleReobf ? project.tasks.getByName('genSrgs').mcpToSrg : legacyMappingsFile)
-                        propertiesList.add('MCMappingsPath=' + mappingsFile)
+                        propertiesList.add('MCMappingsPath=' + mappingsPath)
+                        project.logger.info("JarSplitter MCP -> SRG mappings: ${mappingsPath}")
 
                         Files.write(depsFile, propertiesList)
 

@@ -83,9 +83,10 @@ minecraft {
 
 С ForgeGradle 1.2 оба JAR обрабатывает общий `reobf`. С ForgeGradle 2.3
 `useSplitterJ8` запускает `reobfJar`, а `useSplitterJ25` запускает
-`reobfJarJava25`. Приватный JarSplitter для 1.12.2 получает MCP → SRG из
-`genSrgs`; чтобы указать другой файл, задайте свойство
-`multiJavaForgeMappings` (абсолютный путь или путь от корня проекта).
+`reobfJarJava25`. На обеих версиях локальный JarSplitter получает MCP → SRG
+из выхода `genSrgs` в кэше ForgeGradle. Если файл отсутствует или недоступен
+для чтения, сборка останавливается до запуска JarSplitter. Чтобы указать другой
+файл, задайте `multiJavaForgeMappings` (абсолютный путь или путь от корня проекта).
 
 ## Пример использования
 
